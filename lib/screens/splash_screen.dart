@@ -67,10 +67,11 @@ class _SplashScreenState extends State<SplashScreen>
         return;
       }
 
-      // Initialize subscription and wait for billing check to resolve.
-      await SubscriptionService.instance.initialize();
+      // Ask the store for the current subscription on every launch, signed in
+      // or not, and wait for its answer: routing must never rest on anything
+      // but iOS/Android's own word.
       final sub = SubscriptionService.instance;
-      await sub.awaitLaunchCheck();
+      await sub.verifyEntitlement();
 
       if (!mounted) return;
 

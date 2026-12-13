@@ -1012,7 +1012,10 @@ class _PaywallPageState extends State<PaywallPage> with WidgetsBindingObserver {
                         if (!showFeatureList) ...[
                           _GreyPanel(
                             padding: EdgeInsets.all(compact ? 16 : 20),
-                            child: TrialTimeline(compact: compact),
+                            child: TrialTimeline(
+                              compact: compact,
+                              trialDays: _sub.trialDaysFor(_effectivePlan),
+                            ),
                           ),
                           SizedBox(height: compact ? 12 : 16),
                         ],
@@ -1215,7 +1218,7 @@ class _PaywallPageState extends State<PaywallPage> with WidgetsBindingObserver {
                           const SizedBox(height: 12),
                         ] else if (_priceLabel() != null) ...[
                           Text(
-                            '$kTrialDays day free trial then ${_priceLabel()}/$_pricePeriod',
+                            '${_sub.trialDaysFor(_effectivePlan)} day free trial then ${_priceLabel()}/$_pricePeriod',
                             style: GoogleFonts.inter(
                               fontSize: 12,
                               color: AppColors.textSecondary,
@@ -1455,7 +1458,14 @@ class TrialTimeline extends StatelessWidget {
   /// the scroll area.
   final bool compact;
 
-  const TrialTimeline({super.key, this.compact = false});
+  /// Length of the trial on the plan being shown, from the user's offering.
+  final int trialDays;
+
+  const TrialTimeline({
+    super.key,
+    this.compact = false,
+    this.trialDays = kTrialDays,
+  });
 
   static const _ink = AppColors.textPrimary;
 
@@ -1478,7 +1488,7 @@ class TrialTimeline extends StatelessWidget {
           compact: compact,
           icon: Icons.notifications_active_rounded,
           color: _ink,
-          title: 'In ${kTrialDays - 1} days',
+          title: 'In ${trialDays - 1} days',
           body: 'We\'ll remind you 1 day before your free trial ends',
         ),
         _TimelineConnector(fromAlpha: 0.6, toAlpha: 0.25, compact: compact),
@@ -1488,7 +1498,7 @@ class TrialTimeline extends StatelessWidget {
           // whole reassurance this timeline exists to deliver.
           icon: Icons.workspace_premium_rounded,
           color: null,
-          title: 'In $kTrialDays days',
+          title: 'In $trialDays days',
           body: 'Your subscription starts unless you cancelled beforehand',
         ),
       ],

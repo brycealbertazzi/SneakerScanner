@@ -42,6 +42,15 @@ void main() {
     expect(find.text('In $kTrialDays days'), findsOneWidget);
   });
 
+  testWidgets('day labels follow the offering\'s trial length', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: TrialTimeline(trialDays: 14))),
+    );
+
+    expect(find.text('In 13 days'), findsOneWidget);
+    expect(find.text('In 14 days'), findsOneWidget);
+  });
+
   testWidgets('the billing beat is muted, the earlier two are not', (
     tester,
   ) async {

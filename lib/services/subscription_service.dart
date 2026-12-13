@@ -8,6 +8,8 @@ import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:in_app_purchase_android/billing_client_wrappers.dart'
     show ReplacementMode;
 import 'package:in_app_purchase_android/in_app_purchase_android.dart';
+import 'package:in_app_purchase_storekit/in_app_purchase_storekit.dart'
+    show SK2PurchaseDetails;
 import 'package:in_app_purchase_storekit/store_kit_2_wrappers.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:purchases_flutter/purchases_flutter.dart' as rc;
@@ -25,9 +27,10 @@ import 'review_access.dart';
 /// miscounted as a conversion for one.
 const String kAnnualProductId = 'sneakscan_annual';
 
-/// Length of the store's introductory free trial, in days. Every piece of trial
-/// copy derives from this — change it here when the offer changes in App Store
-/// Connect / Play Console, not in four separate strings.
+/// Free-trial length, in days, used only when RevenueCat can't say — the
+/// fallback [kAnnualProductId]'s trial. Everywhere else the length comes from
+/// the user's own offering via [SubscriptionService.trialDaysFor], so a trial
+/// experiment needs no app change.
 const int kTrialDays = 7;
 
 /// Product-id prefixes for the plans. RevenueCat is the source of truth for
@@ -272,7 +275,9 @@ class SubscriptionService extends ChangeNotifier {
           originalPurchase: original,
           currentPeriodEnd: periodEnd,
           inTrial: sub.periodType == rc.PeriodType.trial,
-          trialLength: timing.trialLength ?? const Duration(days: kTrialDays),
+          trialLength:
+              timing.trialLength ??
+              Duration(days: trialDaysFor(SubscriptionPlan.monthly)),
           timing: timing,
         );
       }
@@ -317,11 +322,42 @@ class SubscriptionService extends ChangeNotifier {
   /// Review access short-circuits both entitlement getters, which is the only
   /// place the bypass needs to exist: splash routing, the lapse kick-out in
   /// MainScreen and every scan gate all read through these two.
-  bool get canScan =>
-      ReviewAccess.instance.isGranted || _status == SubscriptionStatus.active;
+  ///
+  /// The store's answer is only good until the period it covers ends: past an
+  /// App Store plan's expiration date this is false until the store is asked
+  /// again (see [periodEnded]), so a plan never outlives itself in memory.
+  bool get canScan => ReviewAccess.instance.isGranted || _hasEntitlement;
 
-  bool get isSubscribed =>
-      ReviewAccess.instance.isGranted || _status == SubscriptionStatus.active;
+  bool get isSubscribed => ReviewAccess.instance.isGranted || _hasEntitlement;
+
+  bool get _hasEntitlement =>
+      _status == SubscriptionStatus.active && !periodEnded;
+
+  /// The plan last confirmed by the store has passed its expiration date, so
+  /// only the store can say whether it renewed or lapsed: call
+  /// [verifyEntitlement] before deciding anything. iOS only — Play doesn't
+  /// give the app an expiry, so Android relies on [recheckIfStale].
+  bool get periodEnded {
+    final purchase = _activePurchase;
+    return _status == SubscriptionStatus.active &&
+        purchase != null &&
+        _isExpiredTransaction(purchase);
+  }
+
+  /// Starts a background store check if the last answer is older than
+  /// [_maxCheckAge]. Called at the scan gate so a plan that lapses while the
+  /// app stays in the foreground is caught (a lapse found sends MainScreen to
+  /// the paywall), without a store round trip in front of every scan.
+  void recheckIfStale() {
+    final last = _lastCheckedAt;
+    if (last != null && DateTime.now().difference(last) < _maxCheckAge) return;
+    recheckSubscription();
+  }
+
+  static const _maxCheckAge = Duration(minutes: 5);
+
+  /// When the store last answered a subscription check.
+  DateTime? _lastCheckedAt;
   bool get lastActivationWasRestore => _lastActivationWasRestore;
 
   bool get isLapsedSubscriber =>
@@ -336,6 +372,37 @@ class SubscriptionService extends ChangeNotifier {
       return; // Purchase in flight — let it resolve naturally
     }
     _startLaunchCheck();
+  }
+
+  /// Asks the store again and waits for the answer, for routing decisions that
+  /// must not rest on a status cached earlier in the session — e.g. right after
+  /// sign-in, where an account signed out of and back into can have lapsed in
+  /// between. Waits past the check's own 4 s fallback, so the result is always
+  /// a fresh one rather than whatever was cached when the wait gave up.
+  Future<void> verifyEntitlement() async {
+    await initialize();
+    // A check already under way (e.g. the launch check) answers the question.
+    if (!_isLaunchCheck) {
+      if (_purchasePending || _purchaseInitiated) return;
+      _startLaunchCheck();
+    }
+    final completer = _launchCheckCompleter;
+    if (completer == null || completer.isCompleted) return;
+    await completer.future.timeout(
+      const Duration(seconds: 6),
+      onTimeout: () {},
+    );
+  }
+
+  /// True for an App Store subscription transaction whose period has already
+  /// ended. StoreKit's current entitlements should never include one, but its
+  /// local cache can lag behind a lapse (notably in sandbox), and a lapsed
+  /// plan must never unlock the app.
+  static bool _isExpiredTransaction(PurchaseDetails p) {
+    if (p is! SK2PurchaseDetails) return false;
+    final ms = int.tryParse(p.expirationDate ?? '');
+    if (ms == null) return false;
+    return DateTime.fromMillisecondsSinceEpoch(ms).isBefore(DateTime.now());
   }
 
   // RevenueCat observer-mode tracking (purchases completed by this app).
@@ -506,13 +573,7 @@ class SubscriptionService extends ChangeNotifier {
       // `annual` covers the standard $rc_annual package; fall back to the first
       // package that isn't monthly, so a custom package identifier still works
       // without the monthly package being mistaken for the annual one.
-      final packages = current.availablePackages;
-      String bareId(rc.Package p) => p.storeProduct.identifier.split(':').first;
-      final package =
-          current.annual ??
-          packages
-              .where((p) => !isMonthlyVariantProductId(bareId(p)))
-              .firstOrNull;
+      final package = _annualPackageOf(current);
       final rawId = package?.storeProduct.identifier;
       if (rawId == null) {
         // The offering exists but carries no buyable package — almost always
@@ -539,14 +600,10 @@ class SubscriptionService extends ChangeNotifier {
       }
       // Optional second plan. `monthly` covers the standard $rc_monthly
       // package; otherwise any package whose product looks monthly.
-      final monthlyPackage =
-          current.monthly ??
-          packages
-              .where((p) => isMonthlyVariantProductId(bareId(p)))
-              .firstOrNull;
+      final monthlyPackage = _monthlyPackageOf(current);
       final monthlyRawId = monthlyPackage == null
           ? null
-          : bareId(monthlyPackage);
+          : _bareProductId(monthlyPackage);
       final monthlyId =
           monthlyRawId != null && isMonthlyVariantProductId(monthlyRawId)
           ? monthlyRawId
@@ -602,6 +659,79 @@ class SubscriptionService extends ChangeNotifier {
     } finally {
       _resolveOfferings();
     }
+  }
+
+  /// Play returns subscriptions as `productId:basePlanId`; the store query
+  /// and purchase flow both key off the bare product id.
+  static String _bareProductId(rc.Package p) =>
+      p.storeProduct.identifier.split(':').first;
+
+  /// The offering's annual package: the standard `$rc_annual` one, else the
+  /// first package that isn't monthly, so a custom package identifier still
+  /// works without the monthly package being mistaken for the annual one.
+  static rc.Package? _annualPackageOf(rc.Offering offering) =>
+      offering.annual ??
+      offering.availablePackages
+          .where((p) => !isMonthlyVariantProductId(_bareProductId(p)))
+          .firstOrNull;
+
+  /// The offering's monthly package, if it has one.
+  static rc.Package? _monthlyPackageOf(rc.Offering offering) =>
+      offering.monthly ??
+      offering.availablePackages
+          .where((p) => isMonthlyVariantProductId(_bareProductId(p)))
+          .firstOrNull;
+
+  /// Free-trial length of [plan] in this user's offering, in days, as the
+  /// store reports it through RevenueCat. A trial-length experiment is just a
+  /// different offering, so every piece of trial copy follows it with no app
+  /// change. [kTrialDays] only when RevenueCat hasn't assigned an offering
+  /// (the fallback product) or the product reports no free trial.
+  int trialDaysFor(SubscriptionPlan plan) {
+    final offering = _assignedOffering;
+    if (offering == null) return kTrialDays;
+    final package = plan == SubscriptionPlan.monthly
+        ? _monthlyPackageOf(offering)
+        : _annualPackageOf(offering);
+    return freeTrialDays(package?.storeProduct) ?? kTrialDays;
+  }
+
+  /// Length of [product]'s free trial in days, or null if it has none.
+  ///
+  /// Play: the free phase of a subscription option (the default one first —
+  /// the offer RevenueCat would buy). App Store: the introductory offer, when
+  /// it's free.
+  @visibleForTesting
+  static int? freeTrialDays(rc.StoreProduct? product) {
+    if (product == null) return null;
+    for (final option in [
+      ?product.defaultOption,
+      ...?product.subscriptionOptions,
+    ]) {
+      final period = option.freePhase?.billingPeriod;
+      if (period == null) continue;
+      final days = _periodDays(period.unit, period.value);
+      if (days != null) return days;
+    }
+    final intro = product.introductoryPrice;
+    if (intro != null && intro.price == 0) {
+      return _periodDays(
+        intro.periodUnit,
+        intro.periodNumberOfUnits * (intro.cycles < 1 ? 1 : intro.cycles),
+      );
+    }
+    return null;
+  }
+
+  static int? _periodDays(rc.PeriodUnit unit, int count) {
+    if (count <= 0) return null;
+    return switch (unit) {
+      rc.PeriodUnit.day => count,
+      rc.PeriodUnit.week => count * 7,
+      rc.PeriodUnit.month => count * 30,
+      rc.PeriodUnit.year => count * 365,
+      rc.PeriodUnit.unknown => null,
+    };
   }
 
   /// Promotes a late assignment once it can't move a price a user is reading.
@@ -844,17 +974,33 @@ class SubscriptionService extends ChangeNotifier {
 
   void _startLaunchCheck() {
     _isLaunchCheck = true;
-    _launchCheckCompleter = Completer<void>();
+    final completer = Completer<void>();
+    _launchCheckCompleter = completer;
 
     // Fallback: if StoreKit delivers no restored event within 4 s, no active subscription.
     _launchCheckTimer = Timer(const Duration(milliseconds: 4000), () {
       _completeLaunchCheck(SubscriptionStatus.freeTrial);
     });
 
-    InAppPurchase.instance.restorePurchases().catchError((e) {
-      debugPrint('[Sub] Launch check restore error: $e');
-      _completeLaunchCheck(SubscriptionStatus.freeTrial);
-    });
+    InAppPurchase.instance
+        .restorePurchases()
+        .then((_) {
+          // On iOS the restore call returns only after StoreKit has sent every
+          // current entitlement down the purchase stream. If none confirmed a
+          // subscription by then, there isn't one — resolve now rather than
+          // making a lapsed subscriber sit out the 4 s fallback. The short
+          // delay lets the stream's events, sent first, be handled first.
+          if (!Platform.isIOS) return;
+          Future.delayed(const Duration(milliseconds: 500), () {
+            if (_launchCheckCompleter == completer) {
+              _completeLaunchCheck(SubscriptionStatus.freeTrial);
+            }
+          });
+        })
+        .catchError((e) {
+          debugPrint('[Sub] Launch check restore error: $e');
+          _completeLaunchCheck(SubscriptionStatus.freeTrial);
+        });
   }
 
   void _completeLaunchCheck(SubscriptionStatus resolvedStatus) {
@@ -868,6 +1014,12 @@ class SubscriptionService extends ChangeNotifier {
     _launchCheckCompleter = null;
     // A purchase is in flight — don't touch status or purchase flags.
     if (_purchaseInitiated) return;
+    _lastCheckedAt = DateTime.now();
+    if (resolvedStatus != SubscriptionStatus.active) {
+      // No plan is active now, so nothing about the last one may linger.
+      _activeProductId = null;
+      _activePurchase = null;
+    }
     // If no active subscription and StoreKit says not eligible for intro offer,
     // treat as lapsed subscriber (previously subscribed, trial already used).
     if (resolvedStatus == SubscriptionStatus.freeTrial &&
@@ -1093,8 +1245,9 @@ class SubscriptionService extends ChangeNotifier {
   void _noteActivePurchases(List<PurchaseDetails> purchases) {
     final active = purchases.where(
       (p) =>
-          p.status == PurchaseStatus.restored ||
-          (!_isLaunchCheck && p.status == PurchaseStatus.purchased),
+          !_isExpiredTransaction(p) &&
+          (p.status == PurchaseStatus.restored ||
+              (!_isLaunchCheck && p.status == PurchaseStatus.purchased)),
     );
     if (active.isEmpty) return;
     final chosen =
@@ -1132,7 +1285,12 @@ class SubscriptionService extends ChangeNotifier {
           // active subscription. 'purchased' events are stale unfinished
           // transactions from prior sessions — drain them and let the timer
           // resolve status if no restored event follows.
-          if (purchase.status == PurchaseStatus.restored) {
+          if (purchase.status == PurchaseStatus.restored &&
+              _isExpiredTransaction(purchase)) {
+            debugPrint(
+              '[IAP] Launch check: ignoring expired ${purchase.productID}',
+            );
+          } else if (purchase.status == PurchaseStatus.restored) {
             debugPrint('[IAP] Launch check: active subscription confirmed');
             if (Platform.isAndroid) _recordAndroidSubscription();
             _completeLaunchCheck(SubscriptionStatus.active);
@@ -1314,6 +1472,7 @@ class SubscriptionService extends ChangeNotifier {
     _activeProductId = null;
     _activePurchase = null;
     _lastPurchasedProductId = null;
+    _lastCheckedAt = null;
   }
 
   @override

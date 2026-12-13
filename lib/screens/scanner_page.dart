@@ -595,6 +595,13 @@ class _ScannerPageState extends State<ScannerPage>
   /// the paywall will navigate to MainScreen on success.
   Future<bool> _checkSubscription() async {
     final sub = SubscriptionService.instance;
+    if (sub.periodEnded) {
+      // The plan's period is over — ask the store whether it renewed rather
+      // than letting the scan through, or blocking a renewed subscriber.
+      await sub.verifyEntitlement();
+    } else {
+      sub.recheckIfStale();
+    }
     if (sub.canScan) return true;
     if (!mounted) return false;
     Navigator.of(context).push(

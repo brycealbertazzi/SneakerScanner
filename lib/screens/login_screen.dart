@@ -59,9 +59,11 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _navigateAfterSignIn() async {
-    await SubscriptionService.instance.initialize();
+    // Ask the store again rather than trusting the status from launch: after a
+    // sign-out the plan may have lapsed, and this route must never let an
+    // expired subscriber into the app.
     final sub = SubscriptionService.instance;
-    await sub.awaitLaunchCheck();
+    await sub.verifyEntitlement();
     if (!mounted) return;
     final Widget destination = sub.canScan
         ? const MainScreen()

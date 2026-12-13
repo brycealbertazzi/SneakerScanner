@@ -264,6 +264,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     _trackOnce('completed', 'Onboarding Completed');
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('has_seen_onboarding', true);
+    // Confirm with the store before routing; the check started in initState
+    // is reused if it's still running.
+    await SubscriptionService.instance.verifyEntitlement();
     if (!mounted) return;
     final user = FirebaseAuth.instance.currentUser;
     final Widget destination;
