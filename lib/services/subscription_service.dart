@@ -523,21 +523,30 @@ class SubscriptionService extends ChangeNotifier {
       ).timeout(const Duration(seconds: 15));
       _revenueCatConfigured = true;
       debugPrint('[RC] Configured (observer mode)');
-      // The id to search for under Customers in the RevenueCat dashboard,
-      // e.g. to override this device's offering while testing.
-      if (kDebugMode) {
-        unawaited(
-          rc.Purchases.appUserID.then(
-            (id) => debugPrint('[RC] App user ID: $id'),
-            onError: (_) {},
-          ),
-        );
-      }
       _backfillRevenueCatPurchases();
       await _loadOfferings();
     } catch (e) {
       debugPrint('[RC] Configure failed — tracking disabled: $e');
       _resolveOfferings();
+    }
+  }
+
+  /// Prints the RevenueCat customer id — the one to search for under
+  /// Customers in the dashboard, e.g. to override this device's offering while
+  /// testing — with the offering it was served. Shows in the `flutter run`
+  /// terminal and Xcode's console alike. Debug builds only.
+  Future<void> _logCustomerId(String? offeringId) async {
+    if (!kDebugMode) return;
+    try {
+      final id = await rc.Purchases.appUserID;
+      debugPrint(
+        '\n==================== RevenueCat ====================\n'
+        '[RC] Customer ID: $id\n'
+        '[RC] Offering:    ${offeringId ?? "<none>"}\n'
+        '====================================================',
+      );
+    } catch (e) {
+      debugPrint('[RC] Could not read customer ID: $e');
     }
   }
 
@@ -556,6 +565,7 @@ class SubscriptionService extends ChangeNotifier {
         const Duration(seconds: 12),
       );
       final current = offerings.current;
+      await _logCustomerId(current?.identifier);
 
       // The single most useful line when the experiment looks dead: it says
       // whether RevenueCat enrolled this customer at all (a variant offering
@@ -656,6 +666,8 @@ class SubscriptionService extends ChangeNotifier {
       );
     } catch (e) {
       debugPrint('[RC] Offerings fetch failed — using fallback product: $e');
+      // Still worth knowing who this is when offerings never arrived.
+      await _logCustomerId(null);
     } finally {
       _resolveOfferings();
     }
