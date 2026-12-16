@@ -26,7 +26,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('Your subscription starts unless you cancel beforehand'),
+      find.text('Your subscription starts unless you cancel'),
       findsOneWidget,
     );
   });
@@ -64,7 +64,7 @@ void main() {
     expect(find.text('Your free trial starts'), findsOneWidget);
     expect(find.text('In 1 month'), findsOneWidget);
     expect(
-      find.text('Your subscription starts unless you cancel beforehand'),
+      find.text('Your subscription starts unless you cancel'),
       findsOneWidget,
     );
     // A month is 28–31 days, so no reminder beat and no day count at all.

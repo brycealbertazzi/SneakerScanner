@@ -1511,7 +1511,7 @@ class TrialTimeline extends StatelessWidget {
           title: months
               ? 'In $count ${count == 1 ? 'month' : 'months'}'
               : 'In $count days',
-          body: 'Your subscription starts unless you cancel beforehand',
+          body: 'Your subscription starts unless you cancel',
         ),
       ],
     );
