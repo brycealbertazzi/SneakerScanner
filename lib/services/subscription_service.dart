@@ -33,6 +33,49 @@ const String kAnnualProductId = 'sneakscan_annual';
 /// experiment needs no app change.
 const int kTrialDays = 7;
 
+/// A free trial's length in the unit the store sells it in: days (weeks are
+/// whole days) or calendar months. Month trials run 28–31 days depending on
+/// the start date, so the paywall never states one as a day count.
+@immutable
+class TrialLength {
+  /// The number of [isMonths] months, or of days otherwise.
+  final int count;
+  final bool isMonths;
+
+  const TrialLength.days(this.count) : isMonths = false;
+  const TrialLength.months(this.count) : isMonths = true;
+
+  /// From a store period. Null for an unknown unit or a non-positive count.
+  static TrialLength? fromPeriod(rc.PeriodUnit unit, int count) {
+    if (count <= 0) return null;
+    return switch (unit) {
+      rc.PeriodUnit.day => TrialLength.days(count),
+      rc.PeriodUnit.week => TrialLength.days(count * 7),
+      rc.PeriodUnit.month => TrialLength.months(count),
+      rc.PeriodUnit.year => TrialLength.months(count * 12),
+      rc.PeriodUnit.unknown => null,
+    };
+  }
+
+  /// A day count for timing that doesn't reach the user. Months count as 30.
+  int get approxDays => isMonths ? count * 30 : count;
+
+  /// "7 day", "1 month", "3 month": reads as "7 day free trial".
+  String get label => isMonths ? '$count month' : '$count day';
+
+  @override
+  bool operator ==(Object other) =>
+      other is TrialLength &&
+      other.count == count &&
+      other.isMonths == isMonths;
+
+  @override
+  int get hashCode => Object.hash(count, isMonths);
+
+  @override
+  String toString() => 'TrialLength($label)';
+}
+
 /// Product-id prefixes for the plans. RevenueCat is the source of truth for
 /// which SKUs exist and who gets which one — the experiment's ids are never
 /// enumerated in the app. These prefixes are only a sanity check on what comes
@@ -699,22 +742,37 @@ class SubscriptionService extends ChangeNotifier {
   /// different offering, so every piece of trial copy follows it with no app
   /// change. [kTrialDays] only when RevenueCat hasn't assigned an offering
   /// (the fallback product) or the product reports no free trial.
-  int trialDaysFor(SubscriptionPlan plan) {
+  ///
+  /// A month-long trial comes back as 30 here, which is only an estimate:
+  /// anything shown to the user should use [trialLengthFor] instead.
+  int trialDaysFor(SubscriptionPlan plan) => trialLengthFor(plan).approxDays;
+
+  /// Free-trial length of [plan] in this user's offering, in the unit the
+  /// store reports it in. Month trials stay in months because the stores bill
+  /// them by calendar month (28–31 days), so no single day count is right.
+  TrialLength trialLengthFor(SubscriptionPlan plan) {
     final offering = _assignedOffering;
-    if (offering == null) return kTrialDays;
+    if (offering == null) return const TrialLength.days(kTrialDays);
     final package = plan == SubscriptionPlan.monthly
         ? _monthlyPackageOf(offering)
         : _annualPackageOf(offering);
-    return freeTrialDays(package?.storeProduct) ?? kTrialDays;
+    return freeTrialLength(package?.storeProduct) ??
+        const TrialLength.days(kTrialDays);
   }
 
-  /// Length of [product]'s free trial in days, or null if it has none.
+  /// Length of [product]'s free trial in days, or null if it has none. Month
+  /// trials are estimated at 30 days; see [freeTrialLength].
+  @visibleForTesting
+  static int? freeTrialDays(rc.StoreProduct? product) =>
+      freeTrialLength(product)?.approxDays;
+
+  /// Length of [product]'s free trial, or null if it has none.
   ///
   /// Play: the free phase of a subscription option (the default one first —
   /// the offer RevenueCat would buy). App Store: the introductory offer, when
   /// it's free.
   @visibleForTesting
-  static int? freeTrialDays(rc.StoreProduct? product) {
+  static TrialLength? freeTrialLength(rc.StoreProduct? product) {
     if (product == null) return null;
     for (final option in [
       ?product.defaultOption,
@@ -722,28 +780,17 @@ class SubscriptionService extends ChangeNotifier {
     ]) {
       final period = option.freePhase?.billingPeriod;
       if (period == null) continue;
-      final days = _periodDays(period.unit, period.value);
-      if (days != null) return days;
+      final length = TrialLength.fromPeriod(period.unit, period.value);
+      if (length != null) return length;
     }
     final intro = product.introductoryPrice;
     if (intro != null && intro.price == 0) {
-      return _periodDays(
+      return TrialLength.fromPeriod(
         intro.periodUnit,
         intro.periodNumberOfUnits * (intro.cycles < 1 ? 1 : intro.cycles),
       );
     }
     return null;
-  }
-
-  static int? _periodDays(rc.PeriodUnit unit, int count) {
-    if (count <= 0) return null;
-    return switch (unit) {
-      rc.PeriodUnit.day => count,
-      rc.PeriodUnit.week => count * 7,
-      rc.PeriodUnit.month => count * 30,
-      rc.PeriodUnit.year => count * 365,
-      rc.PeriodUnit.unknown => null,
-    };
   }
 
   /// Promotes a late assignment once it can't move a price a user is reading.

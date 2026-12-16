@@ -1014,7 +1014,7 @@ class _PaywallPageState extends State<PaywallPage> with WidgetsBindingObserver {
                             padding: EdgeInsets.all(compact ? 16 : 20),
                             child: TrialTimeline(
                               compact: compact,
-                              trialDays: _sub.trialDaysFor(_effectivePlan),
+                              trial: _sub.trialLengthFor(_effectivePlan),
                             ),
                           ),
                           SizedBox(height: compact ? 12 : 16),
@@ -1218,7 +1218,7 @@ class _PaywallPageState extends State<PaywallPage> with WidgetsBindingObserver {
                           const SizedBox(height: 12),
                         ] else if (_priceLabel() != null) ...[
                           Text(
-                            '${_sub.trialDaysFor(_effectivePlan)} day free trial then ${_priceLabel()}/$_pricePeriod',
+                            '${_sub.trialLengthFor(_effectivePlan).label} free trial then ${_priceLabel()}/$_pricePeriod',
                             style: GoogleFonts.inter(
                               fontSize: 12,
                               color: AppColors.textSecondary,
@@ -1448,8 +1448,9 @@ class PaywallFeatureRow extends StatelessWidget {
   }
 }
 
-/// The three-beat free-trial timeline shown to trial-eligible users in place of
-/// the feature list.
+/// The free-trial timeline shown to trial-eligible users in place of the
+/// feature list: three beats for a trial counted in days, two for one counted
+/// in months.
 ///
 /// Public so it can be widget-tested on its own, without standing up
 /// [SubscriptionService] and Firebase — same reason [PaywallFeatureRow] is.
@@ -1459,18 +1460,23 @@ class TrialTimeline extends StatelessWidget {
   final bool compact;
 
   /// Length of the trial on the plan being shown, from the user's offering.
-  final int trialDays;
+  final TrialLength trial;
 
   const TrialTimeline({
     super.key,
     this.compact = false,
-    this.trialDays = kTrialDays,
+    this.trial = const TrialLength.days(kTrialDays),
   });
 
   static const _ink = AppColors.textPrimary;
 
   @override
   Widget build(BuildContext context) {
+    // A month trial ends on the same date next month, which is 28–31 days
+    // away, so it gets no day counts: no reminder beat ("in 29 days" would be
+    // wrong most months) and the end is stated in months.
+    final months = trial.isMonths;
+    final count = trial.count;
     return Column(
       children: [
         _TimelineNode(
@@ -1483,23 +1489,29 @@ class TrialTimeline extends StatelessWidget {
         // Explicit connector segments rather than a Stack/IntrinsicHeight rail:
         // heights stay predictable inside the paywall's SingleChildScrollView,
         // and each segment carries its own slice of the fade.
-        _TimelineConnector(fromAlpha: 1.0, toAlpha: 0.6, compact: compact),
-        _TimelineNode(
-          compact: compact,
-          icon: Icons.notifications_active_rounded,
-          color: _ink,
-          title: 'In ${trialDays - 1} days',
-          body: 'We\'ll remind you 1 day before your free trial ends',
-        ),
-        _TimelineConnector(fromAlpha: 0.6, toAlpha: 0.25, compact: compact),
+        if (months)
+          _TimelineConnector(fromAlpha: 1.0, toAlpha: 0.25, compact: compact)
+        else ...[
+          _TimelineConnector(fromAlpha: 1.0, toAlpha: 0.6, compact: compact),
+          _TimelineNode(
+            compact: compact,
+            icon: Icons.notifications_active_rounded,
+            color: _ink,
+            title: 'In ${count - 1} days',
+            body: 'We\'ll remind you 1 day before your free trial ends',
+          ),
+          _TimelineConnector(fromAlpha: 0.6, toAlpha: 0.25, compact: compact),
+        ],
         _TimelineNode(
           compact: compact,
           // Muted: the charge hasn't happened, and saying so plainly is the
           // whole reassurance this timeline exists to deliver.
           icon: Icons.workspace_premium_rounded,
           color: null,
-          title: 'In $trialDays days',
-          body: 'Your subscription starts unless you cancelled beforehand',
+          title: months
+              ? 'In $count ${count == 1 ? 'month' : 'months'}'
+              : 'In $count days',
+          body: 'Your subscription starts unless you cancel beforehand',
         ),
       ],
     );

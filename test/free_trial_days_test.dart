@@ -103,6 +103,36 @@ void main() {
     expect(SubscriptionService.freeTrialDays(p), 7);
   });
 
+  test('App Store: a 1-month free intro offer stays in months', () {
+    final p = product(
+      intro: const rc.IntroductoryPrice(
+        0,
+        r'$0.00',
+        'P1M',
+        1,
+        rc.PeriodUnit.month,
+        1,
+      ),
+    );
+    expect(SubscriptionService.freeTrialLength(p), const TrialLength.months(1));
+    expect(SubscriptionService.freeTrialLength(p)!.label, '1 month');
+  });
+
+  test('Play: a 1-month free phase stays in months', () {
+    final p = product(
+      defaultOption: option(freePhase: phase(rc.PeriodUnit.month, 1, free)),
+    );
+    expect(SubscriptionService.freeTrialLength(p), const TrialLength.months(1));
+  });
+
+  test('week trials become days, labelled in days', () {
+    final p = product(
+      defaultOption: option(freePhase: phase(rc.PeriodUnit.week, 2, free)),
+    );
+    expect(SubscriptionService.freeTrialLength(p), const TrialLength.days(14));
+    expect(SubscriptionService.freeTrialLength(p)!.label, '14 day');
+  });
+
   test('no trial at all is null, so callers fall back', () {
     expect(SubscriptionService.freeTrialDays(product()), isNull);
     expect(SubscriptionService.freeTrialDays(null), isNull);

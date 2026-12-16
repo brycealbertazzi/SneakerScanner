@@ -26,7 +26,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('Your subscription starts unless you cancelled beforehand'),
+      find.text('Your subscription starts unless you cancel beforehand'),
       findsOneWidget,
     );
   });
@@ -44,11 +44,32 @@ void main() {
 
   testWidgets('day labels follow the offering\'s trial length', (tester) async {
     await tester.pumpWidget(
-      const MaterialApp(home: Scaffold(body: TrialTimeline(trialDays: 14))),
+      const MaterialApp(
+        home: Scaffold(body: TrialTimeline(trial: TrialLength.days(14))),
+      ),
     );
 
     expect(find.text('In 13 days'), findsOneWidget);
     expect(find.text('In 14 days'), findsOneWidget);
+  });
+
+  testWidgets('a month trial is two beats, with no day counts', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: TrialTimeline(trial: TrialLength.months(1))),
+      ),
+    );
+
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Your free trial starts'), findsOneWidget);
+    expect(find.text('In 1 month'), findsOneWidget);
+    expect(
+      find.text('Your subscription starts unless you cancel beforehand'),
+      findsOneWidget,
+    );
+    // A month is 28–31 days, so no reminder beat and no day count at all.
+    expect(find.byIcon(Icons.notifications_active_rounded), findsNothing);
+    expect(find.textContaining('days'), findsNothing);
   });
 
   testWidgets('the billing beat is muted, the earlier two are not', (
